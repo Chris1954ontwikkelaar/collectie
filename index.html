@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1d1b19">
+  <title>Collectie</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Collectie</h1>
+    <span id="count" class="count"></span>
+  </header>
+
+  <main>
+    <!-- Collectie -->
+    <section id="view-list" class="view active">
+      <div class="searchbar">
+        <input id="q" type="search" placeholder="Zoek op artiest, muzikant, nummer, album, jaar, label…" autocomplete="off">
+      </div>
+      <div class="filters">
+        <select id="f-format" aria-label="Formaat">
+          <option value="">Alle formaten</option>
+          <option value="vinyl">Vinyl</option>
+          <option value="cd">CD</option>
+        </select>
+        <select id="f-sort" aria-label="Sorteren">
+          <option value="artist">Artiest</option>
+          <option value="title">Titel</option>
+          <option value="year">Jaar</option>
+          <option value="added">Laatst toegevoegd</option>
+        </select>
+      </div>
+      <ul id="list" class="list"></ul>
+      <p id="empty" class="empty hidden">Nog niets in je collectie. Tik op <b>Toevoegen</b> om je eerste plaat of cd te scannen.</p>
+    </section>
+
+    <!-- Detail -->
+    <section id="view-detail" class="view"></section>
+
+    <!-- Toevoegen -->
+    <section id="view-add" class="view">
+      <div class="card">
+        <h2>Barcode scannen</h2>
+        <div id="scanner" class="scanner hidden">
+          <video id="video" playsinline muted></video>
+          <div class="scanline"></div>
+        </div>
+        <p id="scan-msg" class="hint"></p>
+        <button id="btn-scan" class="primary">Camera starten</button>
+        <button id="btn-stop" class="hidden">Stoppen</button>
+      </div>
+
+      <div class="card">
+        <h2>Of zoek zelf</h2>
+        <label>Barcode<input id="in-barcode" inputmode="numeric" placeholder="bijv. 5099749405721"></label>
+        <label>Catalogusnummer<input id="in-catno" placeholder="bijv. CBS 32112"></label>
+        <label>Artiest en/of titel<input id="in-q" placeholder="bijv. Miles Davis Kind of Blue"></label>
+        <label>Formaat
+          <select id="in-format">
+            <option value="">Alle</option>
+            <option value="Vinyl">Vinyl</option>
+            <option value="CD">CD</option>
+          </select>
+        </label>
+        <button id="btn-search" class="primary">Zoeken op Discogs</button>
+      </div>
+
+      <div id="results"></div>
+    </section>
+
+    <!-- Instellingen -->
+    <section id="view-settings" class="view">
+      <div class="card">
+        <h2>Discogs-koppeling</h2>
+        <p class="hint">Maak een persoonlijke token aan op
+          <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">discogs.com/settings/developers</a>
+          (knop <i>Generate new token</i>) en plak hem hieronder. De token blijft alleen op dit toestel.</p>
+        <label>Persoonlijke token<input id="in-token" type="password" autocomplete="off"></label>
+        <button id="btn-token" class="primary">Opslaan</button>
+        <p id="token-msg" class="hint"></p>
+      </div>
+
+      <div class="card">
+        <h2>Back-up</h2>
+        <p class="hint">Exporteer je collectie naar een bestand, bijvoorbeeld naar OneDrive. Met hetzelfde bestand zet je de collectie op een ander toestel.</p>
+        <button id="btn-export">Exporteren</button>
+        <label class="filebtn">Importeren<input id="in-import" type="file" accept="application/json,.json"></label>
+        <p id="backup-msg" class="hint"></p>
+      </div>
+
+      <div class="card">
+        <h2>Opslag</h2>
+        <p id="storage-msg" class="hint"></p>
+      </div>
+
+      <p class="legal">Deze app gebruikt de Discogs API maar is niet gelieerd aan, gesponsord of goedgekeurd door Discogs. 'Discogs' is een handelsmerk van Zink Media, LLC.</p>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-view="view-list" class="active">Collectie</button>
+    <button data-view="view-add">Toevoegen</button>
+    <button data-view="view-settings">Instellingen</button>
+  </nav>
+
+  <div id="toast" class="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>
