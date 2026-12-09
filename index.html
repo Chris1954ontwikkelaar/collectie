@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#1d1b19">
   <title>Collectie</title>
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" href="icon-192.png">
-  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -83,6 +83,16 @@
         <label>Persoonlijke token<input id="in-token" type="password" autocomplete="off"></label>
         <button id="btn-token" class="primary">Opslaan</button>
         <p id="token-msg" class="hint"></p>
+      </div>
+
+      <div class="card">
+        <h2>Claude (hoestekst lezen)</h2>
+        <p class="hint">Om hoesfoto's om te zetten in tekst heb je een API-sleutel van Claude nodig. Maak die aan op
+          <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com</a>
+          en plak hem hieronder. De sleutel blijft alleen op dit toestel. Elke foto kost een paar cent.</p>
+        <label>API-sleutel<input id="in-claude" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
+        <button id="btn-claude" class="primary">Opslaan</button>
+        <p id="claude-msg" class="hint"></p>
       </div>
 
       <div class="card">

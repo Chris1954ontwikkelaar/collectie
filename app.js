@@ -45,6 +45,8 @@ async function load() { items = await DB.all(); renderList(); }
 const settings = {
   get token() { try { return localStorage.getItem('discogsToken') || ''; } catch { return ''; } },
   set token(v) { try { localStorage.setItem('discogsToken', v); } catch {} },
+  get claudeKey() { try { return localStorage.getItem('claudeKey') || ''; } catch { return ''; } },
+  set claudeKey(v) { try { localStorage.setItem('claudeKey', v); } catch {} },
 };
 
 /* ---------- Discogs ---------- */
@@ -90,6 +92,70 @@ function trimRelease(r) {
   };
 }
 
+/* ---------- Hoestekst lezen met Claude ---------- */
+// De Anthropic-SDK wordt pas geladen als je een foto laat lezen.
+const SDK_URL = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.7.0/+esm';
+let claudeClient = null;
+async function claude() {
+  const key = settings.claudeKey;
+  if (!key) throw new Error('Geen Claude-sleutel. Vul die eerst in bij Instellingen.');
+  if (!claudeClient || claudeClient._key !== key) {
+    let Anthropic;
+    try { ({ default: Anthropic } = await import(SDK_URL)); }
+    catch { throw new Error('Kon de Claude-koppeling niet laden. Controleer je internetverbinding.'); }
+    // De sleutel staat alleen op dit toestel, net als de Discogs-token.
+    claudeClient = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+    claudeClient._key = key;
+  }
+  return claudeClient;
+}
+
+// Verklein de foto tot max. 1568 px aan de lange kant: scherp genoeg voor kleine letters, en goedkoper.
+async function photoToJpeg(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.88).split(',')[1];
+}
+
+const OCR_PROMPT = `Dit is een foto van de achterkant van een platenhoes, een cd-hoesje of een bladzijde uit een cd-boekje.
+Schrijf alle leesbare tekst over, precies zoals hij er staat en in de oorspronkelijke taal. Vertaal niets en vat niets samen.
+Houd alinea's aan. Lees kolommen van links naar rechts, kolom voor kolom, en zet een witregel tussen kolommen.
+Tracklists en credits zet je regel voor regel. Een woord dat je niet zeker kunt lezen zet je tussen [vierkante haken].
+Geef alleen de overgeschreven tekst, zonder inleiding of uitleg. Staat er geen leesbare tekst op de foto, antwoord dan alleen: GEEN TEKST`;
+
+async function readCoverText(file) {
+  const client = await claude();
+  const data = await photoToJpeg(file);
+  let msg;
+  try {
+    msg = await client.beta.messages.create({
+      model: 'claude-opus-5-5',
+      max_tokens: 16000,
+      output_config: { effort: 'medium' },
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+      messages: [{ role: 'user', content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
+        { type: 'text', text: OCR_PROMPT },
+      ] }],
+    });
+  } catch (e) {
+    const st = e && e.status;
+    if (st === 401) throw new Error('Claude weigert de sleutel. Controleer hem bij Instellingen.');
+    if (st === 429) throw new Error('Even te veel verzoeken bij Claude. Probeer het over een minuut opnieuw.');
+    if (st === 400 && /credit/i.test(e.message || '')) throw new Error('Je Claude-tegoed is op. Vul het aan op platform.claude.com.');
+    if (!navigator.onLine) throw new Error('Geen internet. De tekst kan alleen online gelezen worden.');
+    throw new Error('Claude gaf een fout' + (st ? ' (' + st + ')' : '') + '.');
+  }
+  if (msg.stop_reason === 'refusal') throw new Error('Claude kon deze foto niet verwerken.');
+  const text = msg.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+  if (!text || text === 'GEEN TEKST') throw new Error('Geen leesbare tekst gevonden. Probeer een scherpere foto, recht van voren.');
+  return text + (msg.stop_reason === 'max_tokens' ? '\n[\u2026 tekst afgebroken]' : '');
+}
+
 /* ---------- Zoeken in de collectie ---------- */
 function artistLine(rel) {
   return (rel.artists || []).map((a, i, arr) => a.name + (i < arr.length - 1 ? (a.join ? ' ' + a.join + ' ' : ', ') : '')).join('').replace(/\s+,/g, ',');
@@ -106,6 +172,7 @@ function indexOf(item) {
     title: norm(r.title),
     tracks: norm((r.tracklist || []).map(t => t.title).join(' | ')),
     credits: norm(credits.map(c => c.name + ' ' + c.role).join(' | ')),
+    hoestekst: norm(item.hoestekst || ''),
     other: norm([r.year, r.released, r.country, ...(r.labels || []).flatMap(l => [l.name, l.catno]), ...r.genres, ...r.styles,
       ...(r.formats || []).flatMap(f => [f.name, ...f.descriptions, f.text]), ...(r.barcodes || []), item.locatie, item.staat, item.notities].join(' ')),
   };
@@ -118,6 +185,7 @@ function matchItem(item, terms) {
     if (ix.artist.includes(t) || ix.title.includes(t) || ix.other.includes(t)) continue;
     if (ix.tracks.includes(t)) { where ||= 'nummer'; continue; }
     if (ix.credits.includes(t)) { where ||= 'muzikant'; continue; }
+    if (ix.hoestekst.includes(t)) { where ||= 'hoestekst'; continue; }
     return null;
   }
   return { where };
@@ -131,6 +199,8 @@ function hitDetail(item, q) {
   const all = [...(r.credits || []), ...(r.tracklist || []).flatMap(x => x.credits)];
   const c = all.find(x => norm(x.name).includes(t));
   if (c) return 'Met: ' + c.name + (c.role ? ' (' + c.role + ')' : '');
+  const h = item.hoestekst || ''; const i = norm(h).indexOf(t);
+  if (i >= 0) return 'Hoestekst: …' + h.slice(Math.max(0, i - 30), i + t.length + 40).replace(/\s+/g, ' ') + '…';
   return '';
 }
 
@@ -184,12 +254,39 @@ function reviewLinks(r) {
   return links.map(([t, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>`).join('');
 }
 
+/* Klikbare naam: opent alle albums waaraan deze persoon meewerkte */
+function nameLink(p) {
+  if (!p || !p.name) return '';
+  if (!p.id || p.id === 194) return esc(p.name); // 194 = 'Various' bij Discogs
+  return `<button class="namelink" data-aid="${esc(p.id)}" data-name="${esc(p.name)}">${esc(p.name)}</button>`;
+}
+function artistLinks(rel) {
+  return (rel.artists || []).map((a, i, arr) => nameLink(a) + (i < arr.length - 1 ? (a.join ? ' ' + esc(a.join) + ' ' : ', ') : '')).join('');
+}
+
+function listenLinks(r) {
+  const q = encodeURIComponent(artistLine(r) + ' ' + r.title);
+  return [
+    ['Openen in Spotify', 'https://open.spotify.com/search/' + q],
+    ['Zoeken op Qobuz', 'https://www.qobuz.com/nl-nl/search?q=' + q],
+  ].map(([t, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>`).join('');
+}
+
+function gallery(r) {
+  // alle afbeeldingen van Discogs: voorkant, achterkant, boekje, labels
+  const imgs = r.images || [];
+  if (imgs.length < 2) return '';
+  return `<div class="card"><h2>Hoes, achterkant en boekje</h2>
+    <p class="hint">${imgs.length} afbeeldingen. Tik op een afbeelding om hem groot te openen, bijvoorbeeld om de hoestekst te lezen.</p>
+    <div class="gallery">${imgs.map((i, n) => `<a href="${esc(i.uri)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(i.uri150 || i.uri)}" alt="Afbeelding ${n + 1}"></a>`).join('')}</div></div>`;
+}
+
 function creditList(list) {
   if (!list || !list.length) return '';
   // groepeer per persoon
   const by = new Map();
-  for (const c of list) { const k = c.name; if (!by.has(k)) by.set(k, []); by.get(k).push(c.role + (c.tracks ? ' [' + c.tracks + ']' : '')); }
-  return '<ul class="credits">' + [...by].map(([n, roles]) => `<li>${esc(n)} <span class="role">– ${esc(roles.filter(Boolean).join(', '))}</span></li>`).join('') + '</ul>';
+  for (const c of list) { const k = c.name; if (!by.has(k)) by.set(k, { p: c, roles: [] }); by.get(k).roles.push(c.role + (c.tracks ? ' [' + c.tracks + ']' : '')); }
+  return '<ul class="credits">' + [...by.values()].map(({ p, roles }) => `<li>${nameLink(p)} <span class="role">– ${esc(roles.filter(Boolean).join(', '))}</span></li>`).join('') + '</ul>';
 }
 
 function renderDetail(item) {
@@ -200,7 +297,7 @@ function renderDetail(item) {
     <button class="backbtn" id="btn-back">← Terug</button>
     ${img ? `<img class="cover" src="${esc(img.uri)}" alt="Hoes">` : ''}
     <h2>${esc(r.title)}</h2>
-    <div class="artist">${esc(artistLine(r))}</div>
+    <div class="artist">${artistLinks(r)}</div>
     <dl class="facts">
       ${r.released || r.year ? `<dt>Uitgegeven</dt><dd>${esc(r.released || r.year)}</dd>` : ''}
       ${r.country ? `<dt>Land</dt><dd>${esc(r.country)}</dd>` : ''}
@@ -221,11 +318,24 @@ function renderDetail(item) {
 
     <div class="card"><h2>Nummers</h2><ul class="tracks">
       ${r.tracklist.map(t => t.heading ? `<li><b>${esc(t.title)}</b></li>` : `<li><span class="pos">${esc(t.position)}</span>${esc(t.title)}<span class="dur">${esc(t.duration)}</span>
-        ${t.artists.length ? `<div class="tc">${esc(t.artists.map(a => a.name).join(', '))}</div>` : ''}
-        ${t.credits.length ? `<div class="tc">${esc(t.credits.map(c => c.name + (c.role ? ' (' + c.role + ')' : '')).join(', '))}</div>` : ''}</li>`).join('')}
+        ${t.artists.length ? `<div class="tc">${t.artists.map(nameLink).join(', ')}</div>` : ''}
+        ${t.credits.length ? `<div class="tc">${t.credits.map(c => nameLink(c) + (c.role ? ' (' + esc(c.role) + ')' : '')).join(', ')}</div>` : ''}</li>`).join('')}
     </ul></div>
 
     ${r.credits.length ? `<div class="card"><h2>Muzikanten en medewerkers</h2>${creditList(r.credits)}</div>` : ''}
+
+    ${gallery(r)}
+
+    <div class="card"><h2>Hoestekst</h2>
+      <p class="hint">Fotografeer de achterkant of een bladzijde uit het boekje. Claude zet de foto om in tekst, die je hier bewaart en kunt doorzoeken.</p>
+      <label class="filebtn">Foto maken of kiezen<input id="d-photo" type="file" accept="image/*" capture="environment"></label>
+      <p id="d-ocr-msg" class="hint"></p>
+      <textarea id="d-hoestekst" class="hoestekst" placeholder="Nog geen hoestekst">${esc(item.hoestekst || '')}</textarea>
+      <button id="btn-hoestekst">Tekst opslaan</button>
+    </div>
+
+    <div class="card"><h2>Luisteren</h2>
+      <div class="links">${listenLinks(r)}</div></div>
 
     <div class="card"><h2>Recensies</h2>
       <p class="hint">Zoekt het album op bij bronnen met recensies. In een volgende versie verschijnt hier een gerangschikte lijst met scores.</p>
@@ -238,14 +348,82 @@ function renderDetail(item) {
   </div>`;
 
   $('#btn-back').onclick = () => show('view-list');
+  currentItem = item;
   $('#btn-save').onclick = async () => {
     item.staat = $('#d-staat').value; item.locatie = $('#d-locatie').value.trim(); item.notities = $('#d-notities').value;
     delete item._idx; await DB.put(strip(item)); toast('Opgeslagen'); renderList();
+  };
+  $('#d-photo').onchange = async e => {
+    const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+    const m = $('#d-ocr-msg'); m.textContent = 'Claude leest de tekst… (meestal binnen een halve minuut)';
+    try {
+      const text = await readCoverText(file);
+      const prev = (item.hoestekst || '').trim();
+      item.hoestekst = prev ? prev + '\n\n---\n\n' + text : text; // meerdere foto's: tekst wordt aangevuld
+      delete item._idx; await DB.put(strip(item));
+      $('#d-hoestekst').value = item.hoestekst; m.textContent = 'Tekst gelezen en opgeslagen. Controleer en verbeter waar nodig.';
+    } catch (err) { m.textContent = err.message; }
+  };
+  $('#btn-hoestekst').onclick = async () => {
+    item.hoestekst = $('#d-hoestekst').value; delete item._idx; await DB.put(strip(item)); toast('Hoestekst opgeslagen');
   };
   $('#btn-del').onclick = async () => {
     if (!confirm('Dit exemplaar uit je collectie verwijderen?')) return;
     await DB.del(item.id); items = items.filter(i => i.id !== item.id); renderList(); show('view-list'); toast('Verwijderd');
   };
+}
+
+/* ---------- Weergave: persoon (medewerker) ---------- */
+let currentItem = null;
+function inItem(item, aid) {
+  const r = item.release;
+  const all = [...(r.artists || []), ...(r.credits || []), ...(r.tracklist || []).flatMap(t => [...t.artists, ...t.credits])];
+  const roles = [...new Set(all.filter(p => p.id === aid).map(p => p.role || 'Artiest'))];
+  return all.some(p => p.id === aid) ? roles : null;
+}
+
+async function openPerson(aid, name) {
+  const back = currentItem;
+  const v = $('#view-detail');
+  const own = items.map(it => ({ it, roles: inItem(it, aid) })).filter(x => x.roles)
+    .sort((a, b) => (a.it.release.year || 9999) - (b.it.release.year || 9999));
+  v.innerHTML = `<div class="detail">
+    <button class="backbtn" id="btn-pback">← Terug</button>
+    <h2>${esc(name)}</h2>
+    <div class="card"><h2>In je collectie (${own.length})</h2>
+      <ul class="list">${own.map(({ it, roles }) => { const r = it.release; const th = thumbOf(r);
+        return `<li class="row" data-id="${esc(it.id)}">${th ? `<img class="thumb" loading="lazy" src="${esc(th)}" alt="">` : '<div class="thumb"></div>'}
+        <div class="meta"><div class="t">${esc(r.title)}</div><div class="a">${esc(artistLine(r))}</div>
+        <div class="s">${esc([r.year, roles.join(', ')].filter(Boolean).join(' · '))}</div></div></li>`; }).join('')}</ul></div>
+    <div class="card"><h2>Op Discogs</h2><div id="p-disc"><p class="hint">Ophalen…</p></div>
+      <p class="hint"><a href="https://www.discogs.com/artist/${esc(aid)}" target="_blank" rel="noopener">Volledige lijst op Discogs</a></p></div>
+  </div>`;
+  show('view-detail');
+  $('#btn-pback').onclick = () => back ? (renderDetail(back), show('view-detail')) : show('view-list');
+  v.querySelector('.list').onclick = e => { const li = e.target.closest('.row'); if (li) openDetail(li.dataset.id); };
+
+  const box = $('#p-disc');
+  if (!navigator.onLine) { box.innerHTML = '<p class="hint">Geen internet: alleen je eigen collectie is te zien.</p>'; return; }
+  try {
+    const data = await api('/artists/' + aid + '/releases?sort=year&sort_order=asc&per_page=100');
+    const rel = data.releases || [];
+    if (!rel.length) { box.innerHTML = '<p class="hint">Discogs heeft geen andere albums gevonden.</p>'; return; }
+    const ownIds = new Set(items.map(i => i.releaseId));
+    const ownMasters = new Set(items.map(i => i.release.masterId).filter(Boolean));
+    const total = data.pagination && data.pagination.items;
+    box.innerHTML = `<p class="hint">${total > rel.length ? 'De eerste ' + rel.length + ' van ' + total : rel.length} albums en uitgaven. Tik op een uitgave om hem aan je collectie toe te voegen.</p>` +
+      rel.map(x => {
+        const have = x.type === 'master' ? ownMasters.has(x.id) : ownIds.has(x.id);
+        const body = `${x.thumb ? `<img class="thumb" loading="lazy" src="${esc(x.thumb)}" alt="">` : '<div class="thumb"></div>'}
+          <div class="meta"><div class="t">${esc(x.title)}</div><div class="a">${esc(cleanName(x.artist))}</div>
+          <div class="s">${esc([x.year, ({ Main: 'Hoofdartiest', Appearance: 'Gastoptreden', TrackAppearance: 'Op een of meer nummers', UnofficialRelease: 'Onofficiële uitgave' })[x.role] || x.role, x.format, x.label].filter(Boolean).join(' · '))}</div>
+          ${have ? '<div class="match">Staat in je collectie</div>' : ''}</div>`;
+        return x.type === 'master'
+          ? `<a class="result" href="https://www.discogs.com/master/${esc(x.id)}" target="_blank" rel="noopener">${body}</a>`
+          : `<div class="result" data-rid="${esc(x.id)}">${body}</div>`;
+      }).join('');
+    box.onclick = e => { const r = e.target.closest('.result[data-rid]'); if (r) { toast('Gegevens ophalen…'); addRelease(Number(r.dataset.rid)); } };
+  } catch (e) { box.innerHTML = `<p class="hint">${esc(e.message)}</p>`; }
 }
 
 const strip = it => { const { _idx, ...rest } = it; return rest; };
@@ -393,6 +571,14 @@ async function init() {
     $('#token-msg').textContent = 'Controleren…';
     try { const me = await api('/oauth/identity'); $('#token-msg').textContent = 'Gekoppeld als ' + me.username + '.'; }
     catch (e) { $('#token-msg').textContent = e.message; }
+  };
+  $('#view-detail').addEventListener('click', e => {
+    const b = e.target.closest('.namelink'); if (b) { e.preventDefault(); openPerson(Number(b.dataset.aid), b.dataset.name); }
+  });
+  $('#in-claude').value = settings.claudeKey;
+  $('#btn-claude').onclick = () => {
+    settings.claudeKey = $('#in-claude').value.trim(); claudeClient = null;
+    $('#claude-msg').textContent = settings.claudeKey ? 'Opgeslagen. Hij wordt gebruikt zodra je een hoesfoto laat lezen.' : 'Sleutel verwijderd.';
   };
   $('#btn-export').onclick = exportData;
   $('#in-import').onchange = e => { if (e.target.files[0]) importData(e.target.files[0]); e.target.value = ''; };
