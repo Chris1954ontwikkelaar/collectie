@@ -47,7 +47,11 @@ const settings = {
   set token(v) { try { localStorage.setItem('discogsToken', v); } catch {} },
   get claudeKey() { try { return localStorage.getItem('claudeKey') || ''; } catch { return ''; } },
   set claudeKey(v) { try { localStorage.setItem('claudeKey', v); } catch {} },
+  get ocrMode() { try { return localStorage.getItem('ocrMode') || 'auto'; } catch { return 'auto'; } },
+  set ocrMode(v) { try { localStorage.setItem('ocrMode', v); } catch {} },
 };
+// Claude gebruiken als er een sleutel is en je niet voor 'altijd gratis' hebt gekozen
+const useClaude = () => !!settings.claudeKey && settings.ocrMode !== 'gratis';
 
 /* ---------- Discogs ---------- */
 let lastCall = 0;
@@ -171,7 +175,60 @@ async function askClaudeAboutPhoto(file, prompt, maxTokens) {
   return { text: msg.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim(), cut: msg.stop_reason === 'max_tokens' };
 }
 
+/* ---------- Gratis tekstherkenning op het toestel (Tesseract) ---------- */
+// Wordt pas geladen als je hem gebruikt. De eerste keer downloadt hij een taalbestand (een paar MB),
+// daarna staat dat op het toestel en werkt het ook zonder internet.
+const TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.esm.min.js';
+const tessWorkers = {};
+let tessProgress = null; // functie die de voortgang toont
+async function localOcr(file, langs) {
+  if (!tessWorkers[langs]) tessWorkers[langs] = (async () => {
+    let T;
+    try { T = (await import(TESS_URL)).default; }
+    catch { throw new Error('De gratis tekstherkenning kon niet laden. De eerste keer is internet nodig.'); }
+    return T.createWorker(langs, 1, { logger: m => tessProgress && tessProgress(m) });
+  })().catch(e => { delete tessWorkers[langs]; throw e; });
+  const w = await tessWorkers[langs];
+  const { data } = await w.recognize(await photoToCanvas(file, 2000));
+  return String(data.text || '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+function ocrProgressTo(el, label) {
+  tessProgress = m => {
+    const pct = m.progress ? ' ' + Math.round(m.progress * 100) + '%' : '';
+    if (/load|initializ/i.test(m.status)) el.textContent = 'Tekstherkenning voorbereiden (de eerste keer even downloaden)…' + pct;
+    else if (/recogniz/i.test(m.status)) el.textContent = label + pct;
+  };
+}
+
+// Zoek in herkende tekst naar iets dat op een catalogusnummer lijkt, zoals 'CBS 32112' of '7599-25959-2'.
+function findCatnos(text) {
+  const out = [];
+  const re = /\b([A-Z]{1,6}[ .\-]?\d{1,7}(?:[ .\-\/]\d{1,6}){0,3}(?:[ .\-]?[A-Z]{1,2}\b)?|\d{1,4}[ .\-]\d{3,6}(?:[ .\-]\d{1,3})?)\b/g;
+  const bc = findBarcode(text);
+  const skip = /^(STEREO|MONO|SIDE|KANT|SEITE|FACE|LP|CD|TRACK|NO|NR|VOL|PART)\b|^(19|20)\d\d$/;
+  for (const line of String(text).toUpperCase().split('\n')) {
+    let m;
+    while ((m = re.exec(line))) {
+      const c = m[1].replace(/\s+/g, ' ').trim();
+      const digits = c.replace(/\D/g, '');
+      if (c.length < 4 || c.length > 20 || digits.length < 3 || skip.test(c) || out.includes(c)) continue;
+      if (bc && bc.includes(digits)) continue; // stukje van de barcode
+      out.push(c);
+    }
+  }
+  return out.slice(0, 6);
+}
+function findBarcode(text) {
+  const digits = String(text).replace(/(\d)[ \-]+(?=\d)/g, '$1').match(/\d{12,13}/g) || [];
+  return digits.find(validEan) || '';
+}
+
 async function readCoverText(file) {
+  if (!useClaude()) {
+    const text = await localOcr(file, 'eng+nld');
+    if (text.replace(/\W/g, '').length < 3) throw new Error('Geen leesbare tekst gevonden. Probeer een scherpere foto, recht van voren en goed belicht.');
+    return text;
+  }
   const { text, cut } = await askClaudeAboutPhoto(file, OCR_PROMPT, 16000);
   if (!text || text === 'GEEN TEKST') throw new Error('Geen leesbare tekst gevonden. Probeer een scherpere foto, recht van voren.');
   return text + (cut ? '\n[\u2026 tekst afgebroken]' : '');
@@ -378,7 +435,7 @@ function renderDetail(item) {
     ${gallery(r)}
 
     <div class="card"><h2>Hoestekst</h2>
-      <p class="hint">Fotografeer de achterkant of een bladzijde uit het boekje. Claude zet de foto om in tekst, die je hier bewaart en kunt doorzoeken.</p>
+      <p class="hint">Fotografeer de achterkant of een bladzijde uit het boekje. De app zet de foto om in tekst, die je hier bewaart en kunt doorzoeken.</p>
       <label class="filebtn">Foto maken of kiezen<input id="d-photo" type="file" accept="image/*" capture="environment"></label>
       <p id="d-ocr-msg" class="hint"></p>
       <textarea id="d-hoestekst" class="hoestekst" placeholder="Nog geen hoestekst">${esc(item.hoestekst || '')}</textarea>
@@ -424,7 +481,9 @@ function renderDetail(item) {
   };
   $('#d-photo').onchange = async e => {
     const file = e.target.files[0]; e.target.value = ''; if (!file) return;
-    const m = $('#d-ocr-msg'); m.textContent = 'Claude leest de tekst… (meestal binnen een halve minuut)';
+    const m = $('#d-ocr-msg');
+    m.textContent = useClaude() ? 'Claude leest de tekst… (meestal binnen een halve minuut)' : 'Tekst lezen op dit toestel…';
+    ocrProgressTo(m, 'Tekst lezen op dit toestel…');
     try {
       const text = await readCoverText(file);
       const prev = (item.hoestekst || '').trim();
@@ -668,7 +727,6 @@ async function grabPhoto() {
 }
 
 async function shootLabel() {
-  if (!settings.claudeKey) { $('#scan-msg').textContent = 'Voor het lezen van een catalogusnummer is een Claude-sleutel nodig. Vul die in bij Instellingen.'; return; }
   const btn = $('#btn-shot'); btn.disabled = true;
   try {
     const photo = await grabPhoto();
@@ -681,9 +739,9 @@ async function shootLabel() {
 
 async function searchFromLabel(file) {
   const msg = $('#scan-msg');
-  if (!settings.claudeKey) { msg.textContent = 'Voor het lezen van een catalogusnummer is een Claude-sleutel nodig. Vul die in bij Instellingen.'; return; }
+  $('#results').innerHTML = ''; $('#catno-chips').innerHTML = '';
+  if (!useClaude()) return searchFromLabelLocal(file);
   msg.textContent = 'Claude leest het catalogusnummer… (meestal binnen tien seconden)';
-  $('#results').innerHTML = '';
   let d;
   try { d = await readLabel(file); } catch (e) { msg.textContent = e.message; return; }
   $('#in-catno').value = d.catno; $('#in-barcode').value = d.barcode;
@@ -697,6 +755,26 @@ async function searchFromLabel(file) {
   if (d.catno && (d.artist || d.title)) tries.push({ q: [d.artist, d.catno].filter(Boolean).join(' ') });
   if (d.artist || d.title) tries.push({ q: [d.artist, d.title].filter(Boolean).join(' ') });
   for (const p of tries) { if (await runSearch(p) !== 0) return; } // stop bij resultaat of fout
+}
+
+// Gratis variant: tekst herkennen op het toestel en zelf het catalogusnummer zoeken.
+async function searchFromLabelLocal(file) {
+  const msg = $('#scan-msg'); msg.textContent = 'Tekst lezen op dit toestel…';
+  ocrProgressTo(msg, 'Tekst lezen op dit toestel…');
+  let text;
+  try { text = await localOcr(file, 'eng'); } catch (e) { msg.textContent = e.message; return; }
+  const cands = findCatnos(text); const barcode = findBarcode(text);
+  $('#in-barcode').value = barcode; $('#in-catno').value = cands[0] || '';
+  if (!cands.length && !barcode) {
+    msg.textContent = 'Geen catalogusnummer herkend. Probeer een scherpere foto van dichterbij, of typ het nummer hieronder in.' +
+      (text ? ' Gelezen tekst: ' + text.replace(/\s+/g, ' ').slice(0, 160) : '');
+    return;
+  }
+  msg.textContent = (barcode ? 'Barcode ' + barcode + ' gelezen. ' : '') +
+    (cands.length ? 'Mogelijke catalogusnummers. Tik op het juiste, of verbeter het hieronder:' : '');
+  $('#catno-chips').innerHTML = cands.map(c => `<button class="chip" type="button" data-c="${esc(c)}">${esc(c)}</button>`).join('');
+  if (barcode && await runSearch({ barcode }) !== 0) return;
+  if (cands[0]) await runSearch({ catno: cands[0] });
 }
 
 /* ---------- Back-up ---------- */
@@ -750,6 +828,12 @@ async function init() {
   $('#results').onclick = e => { const r = e.target.closest('.result'); if (r) addRelease(Number(r.dataset.rid)); };
   $('#btn-scan').onclick = startScan; $('#btn-stop').onclick = stopScan;
   $('#btn-shot').onclick = shootLabel; $('#btn-torch').onclick = toggleTorch;
+  $('#catno-chips').onclick = e => {
+    const b = e.target.closest('.chip'); if (!b) return;
+    $('#in-catno').value = b.dataset.c; runSearch({ catno: b.dataset.c });
+  };
+  $('#in-ocr').value = settings.ocrMode;
+  $('#in-ocr').onchange = () => { settings.ocrMode = $('#in-ocr').value; toast('Opgeslagen'); };
   $('#in-catphoto').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) searchFromLabel(f); };
   // camera uit als de app naar de achtergrond gaat (scherm uit, andere app)
   document.addEventListener('visibilitychange', () => { if (document.hidden) stopScan(); });
@@ -771,7 +855,7 @@ async function init() {
   $('#in-claude').value = settings.claudeKey;
   $('#btn-claude').onclick = () => {
     settings.claudeKey = $('#in-claude').value.trim(); claudeClient = null;
-    $('#claude-msg').textContent = settings.claudeKey ? 'Opgeslagen. Hij wordt gebruikt zodra je een hoesfoto laat lezen.' : 'Sleutel verwijderd.';
+    $('#claude-msg').textContent = settings.claudeKey ? 'Opgeslagen. Hij wordt gebruikt zodra je een foto laat lezen.' : 'Sleutel verwijderd.';
   };
   $('#btn-export').onclick = exportData;
   $('#in-import').onchange = e => { if (e.target.files[0]) importData(e.target.files[0]); e.target.value = ''; };

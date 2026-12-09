@@ -46,13 +46,14 @@
     <section id="view-add" class="view">
       <div class="card">
         <h2>Scannen met de camera</h2>
-        <p class="hint">Richt op de barcode: de app leest hem vanzelf. Geen barcode? Tik op <b>Foto van catalogusnummer</b> en fotografeer de rug of het label.</p>
+        <p class="hint">Richt op de barcode: de app leest hem vanzelf. Geen barcode? Tik op <b>Foto van catalogusnummer</b> en fotografeer de rug of het label. De app leest het nummer gratis op je telefoon, of met Claude als je daar een sleutel voor hebt.</p>
         <div id="scanner" class="scanner hidden">
           <video id="video" playsinline muted></video>
           <div class="scanframe"></div>
           <button id="btn-torch" class="camtorch hidden" type="button" aria-label="Lamp aan of uit">Lamp</button>
         </div>
         <p id="scan-msg" class="hint"></p>
+        <div id="catno-chips" class="chips"></div>
         <button id="btn-scan" class="primary">Camera starten</button>
         <button id="btn-shot" class="primary hidden">Foto van catalogusnummer</button>
         <button id="btn-stop" class="hidden">Stoppen</button>
@@ -90,13 +91,24 @@
       </div>
 
       <div class="card">
-        <h2>Claude (foto's lezen)</h2>
-        <p class="hint">Om een catalogusnummer of hoestekst van een foto te lezen heb je een API-sleutel van Claude nodig. Maak die aan op
+        <h2>Claude (foto's lezen, optioneel)</h2>
+        <p class="hint">Voor de nauwkeurigste herkenning van catalogusnummers en hoesteksten kun je Claude gebruiken. Daarvoor heb je een API-sleutel nodig. Maak die aan op
           <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com</a>
           en plak hem hieronder. De sleutel blijft alleen op dit toestel. Elke foto kost een paar cent.</p>
         <label>API-sleutel<input id="in-claude" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
         <button id="btn-claude" class="primary">Opslaan</button>
         <p id="claude-msg" class="hint"></p>
+      </div>
+
+      <div class="card">
+        <h2>Tekst lezen van foto's</h2>
+        <p class="hint">Voor het catalogusnummer en de hoestekst. De gratis herkenning werkt op je telefoon zelf; de eerste keer downloadt hij een taalbestand. Claude is nauwkeuriger, vooral bij kleine of sierlijke letters, maar kost een paar cent per foto.</p>
+        <label>Tekstherkenning
+          <select id="in-ocr">
+            <option value="auto">Claude als er een sleutel is, anders gratis</option>
+            <option value="gratis">Altijd gratis op dit toestel</option>
+          </select>
+        </label>
       </div>
 
       <div class="card">
