@@ -110,14 +110,19 @@ async function claude() {
   return claudeClient;
 }
 
-// Verklein de foto tot max. 1568 px aan de lange kant: scherp genoeg voor kleine letters, en goedkoper.
-async function photoToJpeg(file) {
+// Verklein een foto (bestand of camerabeeld) tot max. `max` px aan de lange kant.
+// 1568 px is scherp genoeg voor kleine letters, en goedkoper.
+async function photoToCanvas(file, max = 1568) {
   const bmp = await createImageBitmap(file);
-  const scale = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
+  const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
   const c = document.createElement('canvas');
   c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
   c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-  return c.toDataURL('image/jpeg', 0.88).split(',')[1];
+  if (bmp.close) bmp.close();
+  return c;
+}
+async function photoToJpeg(file) {
+  return (await photoToCanvas(file)).toDataURL('image/jpeg', 0.88).split(',')[1];
 }
 
 const OCR_PROMPT = `Dit is een foto van de achterkant van een platenhoes, een cd-hoesje of een bladzijde uit een cd-boekje.
@@ -126,20 +131,32 @@ Houd alinea's aan. Lees kolommen van links naar rechts, kolom voor kolom, en zet
 Tracklists en credits zet je regel voor regel. Een woord dat je niet zeker kunt lezen zet je tussen [vierkante haken].
 Geef alleen de overgeschreven tekst, zonder inleiding of uitleg. Staat er geen leesbare tekst op de foto, antwoord dan alleen: GEEN TEKST`;
 
-async function readCoverText(file) {
+const LABEL_PROMPT = `Dit is een foto van een plaat of cd: de rug, de achterkant, het label op de plaat of het schijfje.
+Zoek de gegevens waarmee je deze uitgave op Discogs kunt vinden:
+- catno: het catalogusnummer, precies zoals het er staat, met letters, spaties en streepjes (bijv. "CBS 32112", "BLP 4003", "7599-25959-2"). Geen matrixnummer uit de uitloopgroef en geen prijscode.
+- label: de naam van het platenlabel
+- artist: de artiest
+- title: de titel van het album
+- barcode: alleen de cijfers onder een streepjescode, als die leesbaar is
+Antwoord alleen met één regel JSON, zonder uitleg, bijvoorbeeld:
+{"catno":"CBS 32112","label":"CBS","artist":"Miles Davis","title":"Kind Of Blue","barcode":""}
+Laat een veld leeg ("") als je het niet zeker kunt lezen.`;
+
+// Stuur een foto met een opdracht naar Claude en geef de tekst van het antwoord terug.
+async function askClaudeAboutPhoto(file, prompt, maxTokens) {
   const client = await claude();
   const data = await photoToJpeg(file);
   let msg;
   try {
     msg = await client.beta.messages.create({
       model: 'claude-opus-5-5',
-      max_tokens: 16000,
+      max_tokens: maxTokens,
       output_config: { effort: 'medium' },
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
       messages: [{ role: 'user', content: [
         { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } },
-        { type: 'text', text: OCR_PROMPT },
+        { type: 'text', text: prompt },
       ] }],
     });
   } catch (e) {
@@ -147,13 +164,28 @@ async function readCoverText(file) {
     if (st === 401) throw new Error('Claude weigert de sleutel. Controleer hem bij Instellingen.');
     if (st === 429) throw new Error('Even te veel verzoeken bij Claude. Probeer het over een minuut opnieuw.');
     if (st === 400 && /credit/i.test(e.message || '')) throw new Error('Je Claude-tegoed is op. Vul het aan op platform.claude.com.');
-    if (!navigator.onLine) throw new Error('Geen internet. De tekst kan alleen online gelezen worden.');
+    if (!navigator.onLine) throw new Error('Geen internet. Een foto kan alleen online gelezen worden.');
     throw new Error('Claude gaf een fout' + (st ? ' (' + st + ')' : '') + '.');
   }
   if (msg.stop_reason === 'refusal') throw new Error('Claude kon deze foto niet verwerken.');
-  const text = msg.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+  return { text: msg.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim(), cut: msg.stop_reason === 'max_tokens' };
+}
+
+async function readCoverText(file) {
+  const { text, cut } = await askClaudeAboutPhoto(file, OCR_PROMPT, 16000);
   if (!text || text === 'GEEN TEKST') throw new Error('Geen leesbare tekst gevonden. Probeer een scherpere foto, recht van voren.');
-  return text + (msg.stop_reason === 'max_tokens' ? '\n[\u2026 tekst afgebroken]' : '');
+  return text + (cut ? '\n[\u2026 tekst afgebroken]' : '');
+}
+
+async function readLabel(file) {
+  const { text } = await askClaudeAboutPhoto(file, LABEL_PROMPT, 2000);
+  const m = text.match(/\{[\s\S]*\}/);
+  let d = {};
+  try { d = m ? JSON.parse(m[0]) : {}; } catch { d = {}; }
+  const f = k => String(d[k] || '').trim();
+  const out = { catno: f('catno'), label: f('label'), artist: f('artist'), title: f('title'), barcode: f('barcode').replace(/\D/g, '') };
+  if (!out.catno && !out.barcode && !out.artist && !out.title) throw new Error('Geen catalogusnummer gevonden. Probeer een scherpere foto, dichterbij en recht van voren.');
+  return out;
 }
 
 /* ---------- Zoeken in de collectie ---------- */
@@ -209,6 +241,8 @@ function thumbOf(rel) {
   const img = (rel.images || []).find(i => i.type === 'primary') || (rel.images || [])[0];
   return img ? img.uri150 : '';
 }
+// lijstplaatje: Discogs-hoes, of anders je eigen eerste foto
+function thumbFor(item) { return thumbOf(item.release) || (item.fotos || [])[0] || ''; }
 function formatLine(rel) {
   return (rel.formats || []).map(f => (f.qty > 1 ? f.qty + '× ' : '') + f.name + (f.descriptions.length ? ', ' + f.descriptions.join(', ') : '')).join(' + ');
 }
@@ -231,7 +265,7 @@ function renderList() {
   $('#count').textContent = items.length ? (terms.length || fmt ? rows.length + ' van ' : '') + items.length + (items.length === 1 ? ' item' : ' items') : '';
   $('#empty').classList.toggle('hidden', items.length > 0);
   $('#list').innerHTML = rows.slice(0, 500).map(({ it, m }) => {
-    const r = it.release; const th = thumbOf(r);
+    const r = it.release; const th = thumbFor(it);
     const extra = m.where ? hitDetail(it, q.split(/\s+/).find(t => !norm(artistLine(r)).includes(norm(t))) || q) : '';
     return `<li class="row" data-id="${esc(it.id)}">
       ${th ? `<img class="thumb" loading="lazy" src="${esc(th)}" alt="">` : '<div class="thumb"></div>'}
@@ -264,10 +298,21 @@ function artistLinks(rel) {
   return (rel.artists || []).map((a, i, arr) => nameLink(a) + (i < arr.length - 1 ? (a.join ? ' ' + esc(a.join) + ' ' : ', ') : '')).join('');
 }
 
+/* Zoekterm voor Spotify/Qobuz: alleen hoofdartiest + albumtitel, zonder Discogs-toevoegingen */
+function listenQuery(r) {
+  const a = (r.artists || [])[0];
+  let artist = a && a.id !== 194 ? a.name : '';           // 'Various' weglaten
+  artist = cleanName(artist.replace(/\*/g, '').trim()).replace(/^the\s+/i, '');
+  let title = String(r.title || '')
+    .replace(/\s*[\(\[][^\)\]]*(remaster|deluxe|edition|reissue|expanded|anniversary|mono|stereo|bonus|version)[^\)\]]*[\)\]]\s*$/i, '')
+    .replace(/\*/g, '');
+  return (artist + ' ' + title).replace(/["'’\/:]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function listenLinks(r) {
-  const q = encodeURIComponent(artistLine(r) + ' ' + r.title);
+  const q = encodeURIComponent(listenQuery(r));
   return [
-    ['Openen in Spotify', 'https://open.spotify.com/search/' + q],
+    ['Openen in Spotify', 'https://open.spotify.com/search/' + q + '/albums'],
     ['Zoeken op Qobuz', 'https://www.qobuz.com/nl-nl/search?q=' + q],
   ].map(([t, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(t)}</a>`).join('');
 }
@@ -292,10 +337,13 @@ function creditList(list) {
 function renderDetail(item) {
   const r = item.release;
   const img = (r.images || []).find(i => i.type === 'primary') || (r.images || [])[0];
+  const fotos = item.fotos || [];
+  const cover = img ? img.uri : fotos[0];
   const v = $('#view-detail');
   v.innerHTML = `<div class="detail">
     <button class="backbtn" id="btn-back">← Terug</button>
-    ${img ? `<img class="cover" src="${esc(img.uri)}" alt="Hoes">` : ''}
+    ${justAdded === item.id ? `<div class="added">Toegevoegd aan je collectie. <button class="primary" id="btn-next">Volgende scannen</button></div>` : ''}
+    ${cover ? `<img class="cover" src="${esc(cover)}" alt="Hoes">` : ''}
     <h2>${esc(r.title)}</h2>
     <div class="artist">${artistLinks(r)}</div>
     <dl class="facts">
@@ -312,6 +360,9 @@ function renderDetail(item) {
       <label>Staat<select id="d-staat">${CONDITIONS.map(c => `<option ${c === item.staat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
       <label>Locatie in de kast<input id="d-locatie" value="${esc(item.locatie)}" placeholder="bijv. Kast 2, plank 3"></label>
       <label>Notities<textarea id="d-notities">${esc(item.notities)}</textarea></label>
+      <div class="ownphotos">${fotos.map((f, i) => `<div class="ownphoto"><img src="${esc(f)}" data-i="${i}" alt="Eigen foto ${i + 1}"><button class="delphoto" data-i="${i}" aria-label="Foto verwijderen">×</button></div>`).join('')}</div>
+      <label class="filebtn">${fotos.length ? 'Nog een eigen foto' : 'Eigen foto maken'}<input id="d-ownphoto" type="file" accept="image/*" capture="environment"></label>
+      <p class="hint">Bijvoorbeeld van de hoes, het label of een handtekening. De foto blijft op dit toestel en gaat mee in de back-up.</p>
       <button class="primary" id="btn-save">Opslaan</button>
       <button id="btn-del">Verwijderen</button>
     </div>
@@ -349,6 +400,24 @@ function renderDetail(item) {
 
   $('#btn-back').onclick = () => show('view-list');
   currentItem = item;
+  if ($('#btn-next')) $('#btn-next').onclick = () => { show('view-add'); startScan(); };
+  $('#d-ownphoto').onchange = async e => {
+    const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+    try {
+      const url = (await photoToCanvas(file, 1200)).toDataURL('image/jpeg', 0.8);
+      item.fotos = [...(item.fotos || []), url]; await DB.put(strip(item));
+      toast('Foto bewaard'); renderList(); renderDetail(item);
+    } catch { toast('Deze foto kon niet worden gelezen'); }
+  };
+  v.querySelector('.ownphotos').onclick = async e => {
+    const del = e.target.closest('.delphoto');
+    if (del) {
+      if (!confirm('Deze foto verwijderen?')) return;
+      item.fotos = (item.fotos || []).filter((_, i) => i !== Number(del.dataset.i)); await DB.put(strip(item));
+      renderList(); renderDetail(item); return;
+    }
+    const im = e.target.closest('img'); if (im) showBig(im.src);
+  };
   $('#btn-save').onclick = async () => {
     item.staat = $('#d-staat').value; item.locatie = $('#d-locatie').value.trim(); item.notities = $('#d-notities').value;
     delete item._idx; await DB.put(strip(item)); toast('Opgeslagen'); renderList();
@@ -391,7 +460,7 @@ async function openPerson(aid, name) {
     <button class="backbtn" id="btn-pback">← Terug</button>
     <h2>${esc(name)}</h2>
     <div class="card"><h2>In je collectie (${own.length})</h2>
-      <ul class="list">${own.map(({ it, roles }) => { const r = it.release; const th = thumbOf(r);
+      <ul class="list">${own.map(({ it, roles }) => { const r = it.release; const th = thumbFor(it);
         return `<li class="row" data-id="${esc(it.id)}">${th ? `<img class="thumb" loading="lazy" src="${esc(th)}" alt="">` : '<div class="thumb"></div>'}
         <div class="meta"><div class="t">${esc(r.title)}</div><div class="a">${esc(artistLine(r))}</div>
         <div class="s">${esc([r.year, roles.join(', ')].filter(Boolean).join(' · '))}</div></div></li>`; }).join('')}</ul></div>
@@ -426,6 +495,12 @@ async function openPerson(aid, name) {
   } catch (e) { box.innerHTML = `<p class="hint">${esc(e.message)}</p>`; }
 }
 
+function showBig(src) {
+  const o = document.createElement('div'); o.className = 'lightbox';
+  o.innerHTML = `<img src="${esc(src)}" alt="">`; o.onclick = () => o.remove();
+  document.body.appendChild(o);
+}
+
 const strip = it => { const { _idx, ...rest } = it; return rest; };
 
 async function openDetail(id) {
@@ -442,13 +517,14 @@ async function openDetail(id) {
 }
 
 /* ---------- Toevoegen ---------- */
+let justAdded = null; // id van het zojuist toegevoegde exemplaar: toont de knop 'Volgende scannen'
 async function runSearch(params) {
   const box = $('#results');
   box.innerHTML = '<p class="hint">Zoeken op Discogs…</p>';
   try {
     const data = await searchDiscogs(params);
     const res = data.results || [];
-    if (!res.length) { box.innerHTML = '<p class="hint">Niets gevonden. Probeer het catalogusnummer of artiest en titel.</p>'; return; }
+    if (!res.length) { box.innerHTML = '<p class="hint">Niets gevonden. Probeer het catalogusnummer of artiest en titel.</p>'; return 0; }
     box.innerHTML = `<p class="hint">${res.length} uitgave(n) gevonden. Kies de juiste persing:</p>` + res.map(x => `
       <div class="result" data-rid="${x.id}">
         ${x.thumb ? `<img class="thumb" loading="lazy" src="${esc(x.thumb)}" alt="">` : '<div class="thumb"></div>'}
@@ -456,7 +532,8 @@ async function runSearch(params) {
         <div class="s">${esc([x.year, x.country, (x.label || [])[0], x.catno, (x.format || []).join(', ')].filter(Boolean).join(' · '))}</div>
         ${items.some(i => i.releaseId === x.id) ? '<div class="match">Staat al in je collectie</div>' : ''}</div>
       </div>`).join('');
-  } catch (e) { box.innerHTML = `<p class="hint">${esc(e.message)}</p>`; }
+    return res.length;
+  } catch (e) { box.innerHTML = `<p class="hint">${esc(e.message)}</p>`; return -1; }
 }
 
 async function addRelease(rid) {
@@ -469,46 +546,157 @@ async function addRelease(rid) {
     await DB.put(item); items.push(item); renderList();
     box.innerHTML = ''; ['#in-barcode', '#in-catno', '#in-q'].forEach(s => $(s).value = '');
     toast('Toegevoegd: ' + rel.title);
+    justAdded = item.id;
     openDetail(item.id);
   } catch (e) { box.innerHTML = `<p class="hint">${esc(e.message)}</p>`; }
 }
 
-/* ---------- Barcode scannen ---------- */
-let stream = null, scanning = false;
+/* ---------- Camera: barcode scannen en foto van het catalogusnummer ---------- */
+// Chrome op Android heeft een ingebouwde barcodelezer. Ontbreekt die (bijv. op de laptop of zonder
+// Google Play-services), dan laden we eenmalig een vervangende lezer (ZXing) van internet.
+const BARCODE_FALLBACK_URL = 'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.5/dist/es/ponyfill.js/+esm';
+const BARCODE_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
+let detectorP = null;
+function getDetector() {
+  if (!detectorP) detectorP = (async () => {
+    if ('BarcodeDetector' in window) {
+      try {
+        const sup = await window.BarcodeDetector.getSupportedFormats();
+        const f = BARCODE_FORMATS.filter(x => sup.includes(x));
+        if (f.length) return new window.BarcodeDetector({ formats: f });
+      } catch {}
+    }
+    const mod = await import(BARCODE_FALLBACK_URL);
+    return new mod.BarcodeDetector({ formats: BARCODE_FORMATS });
+  })().catch(e => { detectorP = null; throw e; });
+  return detectorP;
+}
+
+// Klopt het controlecijfer van een EAN/UPC-code? Voorkomt verkeerd gelezen codes.
+function validEan(code) {
+  if (!/^\d{8}$|^\d{12,13}$/.test(code)) return false;
+  const d = code.split('').map(Number); const check = d.pop();
+  const sum = d.reverse().reduce((s, n, i) => s + n * (i % 2 === 0 ? 3 : 1), 0);
+  return (10 - sum % 10) % 10 === check;
+}
+
+function cameraError(e) {
+  const n = e && e.name;
+  if (!window.isSecureContext) return 'De camera werkt alleen als de app via https geopend is.';
+  if (n === 'NotAllowedError' || n === 'SecurityError') return 'De app mag de camera niet gebruiken. Tik in Chrome op het pictogram links van het adres, kies Machtigingen en zet Camera op Toestaan. Probeer het daarna opnieuw.';
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'Er is geen camera gevonden op dit toestel.';
+  if (n === 'NotReadableError' || n === 'AbortError') return 'De camera is bezet door een andere app. Sluit die app en probeer het opnieuw.';
+  return 'De camera kon niet starten (' + (n || 'onbekende fout') + ').';
+}
+
+let stream = null, scanning = false, torchOn = false;
+function camTrack() { return stream && stream.getVideoTracks()[0]; }
+
 async function startScan() {
   const msg = $('#scan-msg');
-  if (!('BarcodeDetector' in window)) {
-    msg.textContent = 'Deze browser kan geen barcodes lezen. Gebruik Chrome op Android, of typ de barcode hieronder in.'; return;
-  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { msg.textContent = cameraError({}); return; }
+  msg.textContent = 'Camera starten…';
   try {
-    const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e'] });
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 } } });
-    const video = $('#video'); video.srcObject = stream; await video.play();
-    $('#scanner').classList.remove('hidden'); $('#btn-scan').classList.add('hidden'); $('#btn-stop').classList.remove('hidden');
-    msg.textContent = 'Houd de barcode in beeld, op ongeveer 15 cm.';
-    scanning = true;
-    const tick = async () => {
-      if (!scanning) return;
-      try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    });
+  } catch (e) { stream = null; msg.textContent = cameraError(e); return; }
+
+  const video = $('#video'); video.srcObject = stream;
+  try { await video.play(); } catch {}
+  $('#scanner').classList.remove('hidden');
+  $('#btn-scan').classList.add('hidden'); $('#btn-stop').classList.remove('hidden'); $('#btn-shot').classList.remove('hidden');
+  $('#lbl-catphoto').classList.add('hidden');
+
+  // scherpstellen en lamp, als het toestel dat ondersteunt
+  const track = camTrack(); torchOn = false;
+  const caps = (track && track.getCapabilities) ? track.getCapabilities() : {};
+  if (caps.focusMode && caps.focusMode.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  $('#btn-torch').classList.toggle('hidden', !caps.torch);
+  $('#btn-torch').classList.remove('on');
+
+  let detector = null;
+  try { detector = await getDetector(); }
+  catch { msg.textContent = 'De barcodelezer kon niet laden (geen internet?). Je kunt wel een foto van het catalogusnummer maken, of de barcode hieronder intypen.'; return; }
+  if (!stream) return; // intussen gestopt
+  msg.textContent = 'Houd de barcode in het kader, op ongeveer 15 cm. Lukt het niet? Zet de lamp aan of houd de hoes iets schuiner tegen schittering.';
+  scanning = true;
+  const tick = async () => {
+    if (!scanning) return;
+    try {
+      if (video.readyState >= 2) {
         const codes = await detector.detect(video);
-        if (codes.length) {
-          const code = codes[0].rawValue; stopScan();
+        const hit = codes.map(c => String(c.rawValue).trim()).find(validEan);
+        if (hit && scanning) {
+          stopScan();
           if (navigator.vibrate) navigator.vibrate(80);
-          $('#in-barcode').value = code; msg.textContent = 'Barcode gelezen: ' + code;
-          runSearch({ barcode: code }); return;
+          $('#in-barcode').value = hit; msg.textContent = 'Barcode gelezen: ' + hit;
+          runSearch({ barcode: hit }); return;
         }
-      } catch {}
-      setTimeout(tick, 200);
-    };
-    tick();
-  } catch (e) {
-    msg.textContent = 'Camera niet beschikbaar: geef toestemming voor de camera, en open de app via https.';
-  }
+      }
+    } catch {}
+    setTimeout(tick, 150);
+  };
+  tick();
 }
+
 function stopScan() {
   scanning = false;
   if (stream) stream.getTracks().forEach(t => t.stop()); stream = null;
-  $('#scanner').classList.add('hidden'); $('#btn-scan').classList.remove('hidden'); $('#btn-stop').classList.add('hidden');
+  const v = $('#video'); if (v) v.srcObject = null;
+  $('#scanner').classList.add('hidden'); $('#btn-scan').classList.remove('hidden');
+  $('#btn-stop').classList.add('hidden'); $('#btn-shot').classList.add('hidden'); $('#btn-torch').classList.add('hidden');
+  $('#lbl-catphoto').classList.remove('hidden');
+}
+
+async function toggleTorch() {
+  const track = camTrack(); if (!track) return;
+  try { await track.applyConstraints({ advanced: [{ torch: !torchOn }] }); torchOn = !torchOn; $('#btn-torch').classList.toggle('on', torchOn); }
+  catch { toast('De lamp kan niet worden bediend op dit toestel'); }
+}
+
+// Maak een foto met de camera die al open staat: in volle resolutie als het kan, anders het huidige beeld.
+async function grabPhoto() {
+  const track = camTrack();
+  if (track && 'ImageCapture' in window) {
+    try { return await new ImageCapture(track).takePhoto(); } catch {}
+  }
+  const v = $('#video'); const c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight; c.getContext('2d').drawImage(v, 0, 0);
+  return new Promise(res => c.toBlob(res, 'image/jpeg', 0.92));
+}
+
+async function shootLabel() {
+  if (!settings.claudeKey) { $('#scan-msg').textContent = 'Voor het lezen van een catalogusnummer is een Claude-sleutel nodig. Vul die in bij Instellingen.'; return; }
+  const btn = $('#btn-shot'); btn.disabled = true;
+  try {
+    const photo = await grabPhoto();
+    if (navigator.vibrate) navigator.vibrate(40);
+    stopScan();
+    await searchFromLabel(photo);
+  } catch (e) { $('#scan-msg').textContent = e.message || 'De foto mislukte. Probeer het opnieuw.'; }
+  finally { btn.disabled = false; }
+}
+
+async function searchFromLabel(file) {
+  const msg = $('#scan-msg');
+  if (!settings.claudeKey) { msg.textContent = 'Voor het lezen van een catalogusnummer is een Claude-sleutel nodig. Vul die in bij Instellingen.'; return; }
+  msg.textContent = 'Claude leest het catalogusnummer… (meestal binnen tien seconden)';
+  $('#results').innerHTML = '';
+  let d;
+  try { d = await readLabel(file); } catch (e) { msg.textContent = e.message; return; }
+  $('#in-catno').value = d.catno; $('#in-barcode').value = d.barcode;
+  $('#in-q').value = [d.artist, d.title].filter(Boolean).join(' ');
+  msg.textContent = 'Gelezen: ' + [d.catno && 'catalogusnummer ' + d.catno, d.label, d.artist, d.title, d.barcode && 'barcode ' + d.barcode].filter(Boolean).join(' · ') +
+    '. Klopt iets niet? Verbeter het hieronder en tik op Zoeken op Discogs.';
+  // eerst zo precies mogelijk zoeken, daarna ruimer
+  const tries = [];
+  if (d.barcode && validEan(d.barcode)) tries.push({ barcode: d.barcode });
+  if (d.catno) tries.push({ catno: d.catno });
+  if (d.catno && (d.artist || d.title)) tries.push({ q: [d.artist, d.catno].filter(Boolean).join(' ') });
+  if (d.artist || d.title) tries.push({ q: [d.artist, d.title].filter(Boolean).join(' ') });
+  for (const p of tries) { if (await runSearch(p) !== 0) return; } // stop bij resultaat of fout
 }
 
 /* ---------- Back-up ---------- */
@@ -547,6 +735,7 @@ function show(id) {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === id));
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === id || (id === 'view-detail' && b.dataset.view === 'view-list')));
   if (id !== 'view-add') stopScan();
+  if (id !== 'view-detail') justAdded = null;
   if (id === 'view-settings') storageInfo();
   window.scrollTo(0, 0);
 }
@@ -560,6 +749,10 @@ async function init() {
   $('#list').onclick = e => { const li = e.target.closest('.row'); if (li) openDetail(li.dataset.id); };
   $('#results').onclick = e => { const r = e.target.closest('.result'); if (r) addRelease(Number(r.dataset.rid)); };
   $('#btn-scan').onclick = startScan; $('#btn-stop').onclick = stopScan;
+  $('#btn-shot').onclick = shootLabel; $('#btn-torch').onclick = toggleTorch;
+  $('#in-catphoto').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) searchFromLabel(f); };
+  // camera uit als de app naar de achtergrond gaat (scherm uit, andere app)
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopScan(); });
   $('#btn-search').onclick = () => {
     const p = { barcode: $('#in-barcode').value, catno: $('#in-catno').value, q: $('#in-q').value, format: $('#in-format').value };
     if (!p.barcode.trim() && !p.catno.trim() && !p.q.trim()) { toast('Vul een barcode, catalogusnummer of artiest/titel in'); return; }

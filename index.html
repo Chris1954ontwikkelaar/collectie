@@ -45,14 +45,18 @@
     <!-- Toevoegen -->
     <section id="view-add" class="view">
       <div class="card">
-        <h2>Barcode scannen</h2>
+        <h2>Scannen met de camera</h2>
+        <p class="hint">Richt op de barcode: de app leest hem vanzelf. Geen barcode? Tik op <b>Foto van catalogusnummer</b> en fotografeer de rug of het label.</p>
         <div id="scanner" class="scanner hidden">
           <video id="video" playsinline muted></video>
-          <div class="scanline"></div>
+          <div class="scanframe"></div>
+          <button id="btn-torch" class="camtorch hidden" type="button" aria-label="Lamp aan of uit">Lamp</button>
         </div>
         <p id="scan-msg" class="hint"></p>
         <button id="btn-scan" class="primary">Camera starten</button>
+        <button id="btn-shot" class="primary hidden">Foto van catalogusnummer</button>
         <button id="btn-stop" class="hidden">Stoppen</button>
+        <label class="filebtn" id="lbl-catphoto">Label-foto maken of kiezen<input id="in-catphoto" type="file" accept="image/*"></label>
       </div>
 
       <div class="card">
@@ -86,8 +90,8 @@
       </div>
 
       <div class="card">
-        <h2>Claude (hoestekst lezen)</h2>
-        <p class="hint">Om hoesfoto's om te zetten in tekst heb je een API-sleutel van Claude nodig. Maak die aan op
+        <h2>Claude (foto's lezen)</h2>
+        <p class="hint">Om een catalogusnummer of hoestekst van een foto te lezen heb je een API-sleutel van Claude nodig. Maak die aan op
           <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com</a>
           en plak hem hieronder. De sleutel blijft alleen op dit toestel. Elke foto kost een paar cent.</p>
         <label>API-sleutel<input id="in-claude" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
