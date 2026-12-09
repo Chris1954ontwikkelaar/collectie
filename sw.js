@@ -1,6 +1,6 @@
 // Service worker: bewaart de app zelf, zodat hij ook zonder internet opent.
 // Verzoeken naar Discogs en andere sites gaan altijd gewoon naar het netwerk.
-const CACHE = 'collectie-v3';
+const CACHE = 'collectie-v4';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
