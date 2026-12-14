@@ -1,6 +1,6 @@
 // Service worker: bewaart de app zelf, zodat hij ook zonder internet opent.
 // Verzoeken naar Discogs en andere sites gaan altijd gewoon naar het netwerk.
-const CACHE = 'collectie-v9';
+const CACHE = 'collectie-v10';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
 // één ontbrekend bestand mag de update niet blokkeren

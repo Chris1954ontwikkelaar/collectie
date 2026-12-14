@@ -65,9 +65,9 @@
 
       <div class="card">
         <h2>Of zoek zelf</h2>
-        <label>Barcode<input id="in-barcode" inputmode="numeric" placeholder="bijv. 5099749405721"></label>
-        <label>Catalogusnummer<input id="in-catno" placeholder="bijv. CBS 32112"></label>
-        <label>Artiest en/of titel<input id="in-q" placeholder="bijv. Miles Davis Kind of Blue"></label>
+        <label>Barcode<input id="in-barcode" autocomplete="off" inputmode="numeric" placeholder="bijv. 5099749405721"></label>
+        <label>Catalogusnummer<input id="in-catno" autocomplete="off" placeholder="bijv. CBS 32112"></label>
+        <label>Artiest en/of titel<input id="in-q" type="search" autocomplete="off" placeholder="bijv. Miles Davis Kind of Blue"></label>
         <label>Formaat
           <select id="in-format">
             <option value="">Alle</option>
@@ -88,7 +88,7 @@
         <p class="hint">Maak een persoonlijke token aan op
           <a href="https://www.discogs.com/settings/developers" target="_blank" rel="noopener">discogs.com/settings/developers</a>
           (knop <i>Generate new token</i>) en plak hem hieronder. De token blijft alleen op dit toestel.</p>
-        <label>Persoonlijke token<input id="in-token" type="password" autocomplete="off"></label>
+        <label>Persoonlijke token<input id="in-token" class="secret" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label>
         <button id="btn-token" class="primary">Opslaan</button>
         <p id="token-msg" class="hint"></p>
       </div>
@@ -98,7 +98,7 @@
         <p class="hint">Voor de nauwkeurigste herkenning van catalogusnummers en hoesteksten kun je Claude gebruiken. Daarvoor heb je een API-sleutel nodig. Maak die aan op
           <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">platform.claude.com</a>
           en plak hem hieronder. De sleutel blijft alleen op dit toestel. Elke foto kost een paar cent.</p>
-        <label>API-sleutel<input id="in-claude" type="password" autocomplete="off" placeholder="sk-ant-…"></label>
+        <label>API-sleutel<input id="in-claude" class="secret" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="sk-ant-…"></label>
         <button id="btn-claude" class="primary">Opslaan</button>
         <p id="claude-msg" class="hint"></p>
       </div>

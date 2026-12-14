@@ -148,3 +148,7 @@ a.result { color: inherit; text-decoration: none; }
 .confirm-btns { display: flex; gap: 10px; }
 .confirm-btns button { flex: 1; margin: 0; }
 .confirm-btns .danger { background: #b3261e; border-color: #b3261e; color: #fff; }
+
+/* Sleutels verbergen zonder wachtwoordveld, zodat de browser geen inlog voorstelt */
+.secret { -webkit-text-security: disc; text-security: disc; }
+.secret:focus { -webkit-text-security: none; text-security: none; }
