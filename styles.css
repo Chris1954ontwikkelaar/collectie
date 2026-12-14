@@ -135,3 +135,16 @@ a.result { color: inherit; text-decoration: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
 .chips:empty { display: none; }
 .chip { margin: 0; padding: 6px 12px; border-radius: 999px; border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+/* Genre-filter: drie keuzelijsten naast elkaar */
+.filters select { flex: 1 1 0; min-width: 0; }
+
+/* Eigen bevestigingsvenster */
+.confirm-wrap { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(0, 0, 0, .45); }
+.confirm { width: 100%; max-width: 340px; background: var(--card); color: var(--ink); border-radius: var(--radius);
+  padding: 18px 18px 14px; box-shadow: 0 10px 30px rgba(0, 0, 0, .3); }
+.confirm p { margin: 0 0 16px; font-size: 17px; }
+.confirm-btns { display: flex; gap: 10px; }
+.confirm-btns button { flex: 1; margin: 0; }
+.confirm-btns .danger { background: #b3261e; border-color: #b3261e; color: #fff; }

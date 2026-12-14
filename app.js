@@ -11,6 +11,72 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 const cleanName = n => String(n ?? '').replace(/\s\(\d+\)$/, '');
 
+// Eigen bevestigingsvenster in de stijl van de app (in plaats van de browsermelding
+// "…github.io meldt het volgende"). Geeft true bij Verwijderen, false bij Annuleren.
+function confirmBox(msg, okLabel = 'Verwijderen') {
+  return new Promise(resolve => {
+    const wrap = document.createElement('div');
+    wrap.className = 'confirm-wrap';
+    wrap.innerHTML = `<div class="confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-msg">
+      <p id="confirm-msg">${esc(msg)}</p>
+      <div class="confirm-btns"><button class="c-no">Annuleren</button><button class="c-yes danger">${esc(okLabel)}</button></div></div>`;
+    const done = ok => { document.removeEventListener('keydown', onKey); wrap.remove(); resolve(ok); };
+    const onKey = e => { if (e.key === 'Escape') done(false); };
+    wrap.onclick = e => { if (e.target === wrap) done(false); };
+    $('.c-no', wrap).onclick = () => done(false);
+    $('.c-yes', wrap).onclick = () => done(true);
+    document.addEventListener('keydown', onKey);
+    document.body.appendChild(wrap);
+    $('.c-no', wrap).focus();
+  });
+}
+
+/* ---------- Genres ---------- */
+// Discogs gebruikt Engelse namen; in de app tonen we Nederlandse waar dat logisch is.
+const GENRE_NL = {
+  'Classical': 'Klassiek', 'Baroque': 'Barok', 'Romantic': 'Romantiek', 'Modern': 'Modern klassiek',
+  'Contemporary': 'Hedendaags', 'Renaissance': 'Renaissance', 'Medieval': 'Middeleeuws', 'Opera': 'Opera',
+  'Choral': 'Koormuziek', 'Early': 'Oude muziek', 'Impressionist': 'Impressionisme',
+  'Folk, World, & Country': 'Folk, wereld & country', 'Stage & Screen': 'Film & musical', 'Soundtrack': 'Soundtrack',
+  "Children's": 'Kinder', 'Non-Music': 'Geen muziek', 'Brass & Military': 'Blaas- & militaire muziek',
+  'Electronic': 'Elektronisch', 'Easy Listening': 'Easy listening', 'Spoken Word': 'Gesproken woord',
+};
+const genreName = g => GENRE_NL[g] || g;
+const splitGenres = s => String(s || '').split(',').map(x => x.trim()).filter(Boolean);
+// alles wat bij een item hoort: Discogs-genres, Discogs-stijlen en je eigen genres
+function itemGenres(item) {
+  const r = item.release || {};
+  return { genres: r.genres || [], styles: r.styles || [], own: splitGenres(item.eigenGenre) };
+}
+function genreMatch(item, val) {
+  const [kind, name] = [val.slice(0, 2), val.slice(2)];
+  const g = itemGenres(item);
+  if (kind === 'g:') return g.genres.includes(name);
+  if (kind === 's:') return g.styles.includes(name);
+  return g.own.some(x => norm(x) === norm(name));
+}
+// keuzelijst opbouwen uit wat er in je collectie zit, met aantallen
+function fillGenreFilter() {
+  const sel = $('#f-genre'); const cur = sel.value;
+  const count = { g: new Map(), s: new Map(), e: new Map() };
+  const add = (m, k) => m.set(k, (m.get(k) || 0) + 1);
+  for (const it of items) {
+    const g = itemGenres(it);
+    new Set(g.genres).forEach(x => add(count.g, x));
+    new Set(g.styles).forEach(x => add(count.s, x));
+    const seen = new Set();
+    g.own.forEach(x => { const k = x.toLowerCase(); if (!seen.has(k)) { seen.add(k); add(count.e, x); } });
+  }
+  const opts = (m, p) => [...m].sort((a, b) => genreName(a[0]).localeCompare(genreName(b[0]), 'nl'))
+    .map(([k, n]) => `<option value="${esc(p + k)}">${esc(genreName(k))} (${n})</option>`).join('');
+  const html = '<option value="">Alle genres</option>'
+    + (count.g.size ? `<optgroup label="Genre">${opts(count.g, 'g:')}</optgroup>` : '')
+    + (count.s.size ? `<optgroup label="Stijl">${opts(count.s, 's:')}</optgroup>` : '')
+    + (count.e.size ? `<optgroup label="Eigen genre">${opts(count.e, 'e:')}</optgroup>` : '');
+  if (html !== fillGenreFilter._last) { sel.innerHTML = html; fillGenreFilter._last = html; }
+  sel.value = cur; if (sel.value !== cur) sel.value = '';
+}
+
 function toast(msg, ms = 2500) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), ms);
@@ -97,6 +163,15 @@ function trimRelease(r) {
 }
 
 /* ---------- Hoestekst lezen met Claude ---------- */
+// Vang veelgemaakte plakfouten op voordat we de sleutel bij Claude proberen.
+function checkClaudeKey(key) {
+  if (/…|\.\.\.|\*{3}/.test(key)) return 'Dit is een ingekorte sleutel, zoals hij in de lijst op platform.claude.com staat. De volledige sleutel zie je alleen direct na het aanmaken. Maak een nieuwe sleutel aan en kopieer hem meteen.';
+  if (/^sk-ant-(usr|oat|ort|sid)/.test(key)) return 'Dit is een inlogcode, geen API-sleutel. Maak op platform.claude.com bij API keys een sleutel aan; die begint met sk-ant-api.';
+  if (/^sk-ant-admin/.test(key)) return 'Dit is een beheerderssleutel. Voor de app heb je een gewone API-sleutel nodig; die begint met sk-ant-api.';
+  if (!/^sk-ant-api/.test(key)) return 'Dit lijkt geen API-sleutel. Een sleutel begint met sk-ant-api en is ruim 100 tekens lang. Heb je misschien de naam van de sleutel geplakt in plaats van de sleutel zelf?';
+  if (key.length < 90) return 'Deze sleutel lijkt onvolledig (' + key.length + ' tekens, normaal ruim 100). Kopieer hem opnieuw in zijn geheel.';
+  return '';
+}
 // De Anthropic-SDK wordt pas geladen als je een foto laat lezen.
 const SDK_URL = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.7.0/+esm';
 let claudeClient = null;
@@ -263,6 +338,7 @@ function indexOf(item) {
     credits: norm(credits.map(c => c.name + ' ' + c.role).join(' | ')),
     hoestekst: norm(item.hoestekst || ''),
     other: norm([r.year, r.released, r.country, ...(r.labels || []).flatMap(l => [l.name, l.catno]), ...r.genres, ...r.styles,
+      ...[...r.genres, ...r.styles].map(genreName), item.eigenGenre,
       ...(r.formats || []).flatMap(f => [f.name, ...f.descriptions, f.text]), ...(r.barcodes || []), item.locatie, item.staat, item.notities].join(' ')),
   };
   return item._idx;
@@ -307,10 +383,12 @@ function formatLine(rel) {
 function renderList() {
   const q = $('#q').value.trim();
   const terms = norm(q).split(/\s+/).filter(Boolean);
-  const fmt = $('#f-format').value; const sort = $('#f-sort').value;
+  fillGenreFilter();
+  const fmt = $('#f-format').value; const sort = $('#f-sort').value; const gen = $('#f-genre').value;
   let rows = items.map(it => ({ it, m: terms.length ? matchItem(it, terms) : { where: '' } })).filter(x => x.m);
   if (fmt === 'vinyl') rows = rows.filter(x => isVinyl(x.it.release));
   if (fmt === 'cd') rows = rows.filter(x => isCD(x.it.release));
+  if (gen) rows = rows.filter(x => genreMatch(x.it, gen));
   const key = {
     artist: x => norm(artistLine(x.it.release)).replace(/^the /, '') + ' ' + (x.it.release.year || 0),
     title: x => norm(x.it.release.title),
@@ -319,7 +397,7 @@ function renderList() {
   }[sort];
   rows.sort((a, b) => key(a).localeCompare(key(b)));
 
-  $('#count').textContent = items.length ? (terms.length || fmt ? rows.length + ' van ' : '') + items.length + (items.length === 1 ? ' item' : ' items') : '';
+  $('#count').textContent = items.length ? (terms.length || fmt || gen ? rows.length + ' van ' : '') + items.length + (items.length === 1 ? ' item' : ' items') : '';
   $('#empty').classList.toggle('hidden', items.length > 0);
   $('#list').innerHTML = rows.slice(0, 500).map(({ it, m }) => {
     const r = it.release; const th = thumbFor(it);
@@ -408,13 +486,16 @@ function renderDetail(item) {
       ${r.country ? `<dt>Land</dt><dd>${esc(r.country)}</dd>` : ''}
       ${r.labels.length ? `<dt>Label</dt><dd>${esc(r.labels.map(l => l.name + ' – ' + l.catno).join('; '))}</dd>` : ''}
       <dt>Formaat</dt><dd>${esc(formatLine(r))}</dd>
-      ${r.genres.length ? `<dt>Genre</dt><dd>${esc([...r.genres, ...r.styles].join(', '))}</dd>` : ''}
+      ${r.genres.length ? `<dt>Genre</dt><dd>${esc(r.genres.map(genreName).join(', '))}</dd>` : ''}
+      ${r.styles.length ? `<dt>Stijl</dt><dd>${esc(r.styles.map(genreName).join(', '))}</dd>` : ''}
       ${r.barcodes.length ? `<dt>Barcode</dt><dd>${esc(r.barcodes[0])}</dd>` : ''}
     </dl>
 
     <div class="card">
       <h2>Mijn exemplaar</h2>
       <label>Staat<select id="d-staat">${CONDITIONS.map(c => `<option ${c === item.staat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+      <label>Eigen genre<input id="d-genre" value="${esc(item.eigenGenre || '')}" placeholder="bijv. Barok, Kerst, Nederlandstalig"></label>
+      <p class="hint">Vul aan wat Discogs niet heeft; scheid meerdere genres met een komma. Ze verschijnen in de genre-keuzelijst.</p>
       <label>Locatie in de kast<input id="d-locatie" value="${esc(item.locatie)}" placeholder="bijv. Kast 2, plank 3"></label>
       <label>Notities<textarea id="d-notities">${esc(item.notities)}</textarea></label>
       <div class="ownphotos">${fotos.map((f, i) => `<div class="ownphoto"><img src="${esc(f)}" data-i="${i}" alt="Eigen foto ${i + 1}"><button class="delphoto" data-i="${i}" aria-label="Foto verwijderen">×</button></div>`).join('')}</div>
@@ -469,14 +550,14 @@ function renderDetail(item) {
   v.querySelector('.ownphotos').onclick = async e => {
     const del = e.target.closest('.delphoto');
     if (del) {
-      if (!confirm('Deze foto verwijderen?')) return;
+      if (!await confirmBox('Weet je zeker dat je deze foto wilt verwijderen?')) return;
       item.fotos = (item.fotos || []).filter((_, i) => i !== Number(del.dataset.i)); await DB.put(strip(item));
       renderList(); renderDetail(item); return;
     }
     const im = e.target.closest('img'); if (im) showBig(im.src);
   };
   $('#btn-save').onclick = async () => {
-    item.staat = $('#d-staat').value; item.locatie = $('#d-locatie').value.trim(); item.notities = $('#d-notities').value;
+    item.staat = $('#d-staat').value; item.eigenGenre = splitGenres($('#d-genre').value).join(', '); item.locatie = $('#d-locatie').value.trim(); item.notities = $('#d-notities').value;
     delete item._idx; await DB.put(strip(item)); toast('Opgeslagen'); renderList();
   };
   $('#d-photo').onchange = async e => {
@@ -496,7 +577,7 @@ function renderDetail(item) {
     item.hoestekst = $('#d-hoestekst').value; delete item._idx; await DB.put(strip(item)); toast('Hoestekst opgeslagen');
   };
   $('#btn-del').onclick = async () => {
-    if (!confirm('Dit exemplaar uit je collectie verwijderen?')) return;
+    if (!await confirmBox('Weet je zeker dat je dit wilt verwijderen?')) return;
     await DB.del(item.id); items = items.filter(i => i.id !== item.id); renderList(); show('view-list'); toast('Verwijderd');
   };
 }
@@ -823,7 +904,7 @@ async function init() {
   await DB.open(); await load();
   document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => show(b.dataset.view));
   let deb; $('#q').oninput = () => { clearTimeout(deb); deb = setTimeout(renderList, 120); };
-  $('#f-format').onchange = renderList; $('#f-sort').onchange = renderList;
+  $('#f-format').onchange = renderList; $('#f-sort').onchange = renderList; $('#f-genre').onchange = renderList;
   $('#list').onclick = e => { const li = e.target.closest('.row'); if (li) openDetail(li.dataset.id); };
   $('#results').onclick = e => { const r = e.target.closest('.result'); if (r) addRelease(Number(r.dataset.rid)); };
   $('#btn-scan').onclick = startScan; $('#btn-stop').onclick = stopScan;
@@ -853,9 +934,23 @@ async function init() {
     const b = e.target.closest('.namelink'); if (b) { e.preventDefault(); openPerson(Number(b.dataset.aid), b.dataset.name); }
   });
   $('#in-claude').value = settings.claudeKey;
-  $('#btn-claude').onclick = () => {
-    settings.claudeKey = $('#in-claude').value.trim(); claudeClient = null;
-    $('#claude-msg').textContent = settings.claudeKey ? 'Opgeslagen. Hij wordt gebruikt zodra je een foto laat lezen.' : 'Sleutel verwijderd.';
+  $('#btn-claude').onclick = async () => {
+    const m = $('#claude-msg');
+    const key = $('#in-claude').value.replace(/\s+/g, ''); // ook spaties/regeleinden midden in de sleutel weg
+    claudeClient = null;
+    if (!key) { settings.claudeKey = ''; m.textContent = 'Sleutel verwijderd.'; return; }
+    const problem = checkClaudeKey(key);
+    if (problem) { m.textContent = problem; return; }
+    settings.claudeKey = key; $('#in-claude').value = key;
+    m.textContent = 'Opgeslagen. Controleren bij Claude…';
+    try { await (await claude()).models.list(); m.textContent = 'De sleutel werkt. Hij wordt gebruikt zodra je een foto laat lezen.'; }
+    catch (e) {
+      const st = e && e.status;
+      m.textContent = st === 401 ? 'Claude kent deze sleutel niet. Kopieer de volledige sleutel opnieuw: hij is alleen te zien direct na het aanmaken. In de lijst met sleutels staat alleen een ingekorte versie; maak dan een nieuwe sleutel aan.'
+        : st === 403 ? 'Deze sleutel heeft geen toegang. Controleer op platform.claude.com of de sleutel actief is.'
+        : !navigator.onLine ? 'Opgeslagen, maar controleren lukt niet zonder internet.'
+        : 'Opgeslagen, maar controleren lukte niet' + (st ? ' (fout ' + st + ')' : '') + '. Probeer het later nog eens.';
+    }
   };
   $('#btn-export').onclick = exportData;
   $('#in-import').onchange = e => { if (e.target.files[0]) importData(e.target.files[0]); e.target.value = ''; };
