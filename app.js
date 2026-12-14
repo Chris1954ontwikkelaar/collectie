@@ -955,6 +955,16 @@ async function init() {
   $('#btn-export').onclick = exportData;
   $('#in-import').onchange = e => { if (e.target.files[0]) importData(e.target.files[0]); e.target.value = ''; };
   if (!settings.token) { show('view-settings'); $('#token-msg').textContent = 'Begin met het invullen van je Discogs-token.'; }
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    // altijd naar een nieuwe versie kijken (niet uit de browsercache), en bij een update de pagina één keer verversen
+    const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !reloaded) { reloaded = true; location.reload(); }
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {});
+  }
 }
 init();
